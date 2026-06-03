@@ -1,9 +1,11 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -11,6 +13,8 @@ import (
 	"github.com/gen2brain/beeep"
 	"github.com/spf13/cobra"
 )
+
+const pidFilePath = "/tmp/pomodoro.pid"
 
 var (
 	focusMinutes int
@@ -35,16 +39,35 @@ Examples:
 			os.Exit(1)
 		}
 
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		sigCh := make(chan os.Signal, 1)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		go func() {
+			<-sigCh
+			cancel()
+		}()
+
+		if err := writePIDFile(); err != nil {
+			fmt.Fprintf(os.Stderr, "Warning: could not write PID file: %v\n", err)
+		}
+		defer removePIDFile()
+
 		focus := time.Duration(focusMinutes) * time.Minute
 		short := time.Duration(shortMinutes) * time.Minute
 		long := time.Duration(longMinutes) * time.Minute
 
-		sigCh := make(chan os.Signal, 1)
-		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-
 		for i := 0; i < cycles; i++ {
+			if ctx.Err() != nil {
+				break
+			}
+
 			notify("Pomodoro", fmt.Sprintf("Cycle %d/%d: Time to focus!", i+1, cycles))
-			runTimer(fmt.Sprintf("Focus %d/%d", i+1, cycles), focus, quiet, sigCh)
+			runTimer(ctx, fmt.Sprintf("Focus %d/%d", i+1, cycles), focus, quiet)
+			if ctx.Err() != nil {
+				break
+			}
 
 			var breakLabel string
 			var breakDuration time.Duration
@@ -57,15 +80,19 @@ Examples:
 			}
 
 			notify("Pomodoro", fmt.Sprintf("Cycle %d/%d: %s", i+1, cycles, breakLabel))
-			runTimer(breakLabel, breakDuration, quiet, sigCh)
+			runTimer(ctx, breakLabel, breakDuration, quiet)
 		}
 
-		notify("Pomodoro", "All cycles complete! Great work!")
-		fmt.Println("All cycles complete! Great work!")
+		if ctx.Err() != nil {
+			fmt.Println("Interrupted.")
+		} else {
+			notify("Pomodoro", "All cycles complete! Great work!")
+			fmt.Println("All cycles complete! Great work!")
+		}
 	},
 }
 
-func runTimer(label string, duration time.Duration, quiet bool, sigCh chan os.Signal) {
+func runTimer(ctx context.Context, label string, duration time.Duration, quiet bool) {
 	start := time.Now()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -88,14 +115,21 @@ func runTimer(label string, duration time.Duration, quiet bool, sigCh chan os.Si
 					bar := progressBar(pct, 30)
 					fmt.Printf("\033[2K\r%s %s %s left", label, bar, formatDuration(remaining))
 				}
-			case <-sigCh:
-				fmt.Println("\nInterrupted. Exiting.")
-				os.Exit(0)
+			case <-ctx.Done():
+				return
 			}
 		}
 	}()
 
 	<-done
+}
+
+func writePIDFile() error {
+	return os.WriteFile(pidFilePath, []byte(strconv.Itoa(os.Getpid())+"\n"), 0644)
+}
+
+func removePIDFile() {
+	_ = os.Remove(pidFilePath)
 }
 
 func progressBar(pct float64, width int) string {
