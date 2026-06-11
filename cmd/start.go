@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -13,6 +15,17 @@ import (
 	"github.com/gen2brain/beeep"
 	"github.com/spf13/cobra"
 )
+
+const stateFilePath = "/tmp/pomodoro.state"
+
+type sessionState struct {
+	PID                  int    `json:"pid"`
+	Cycle                int    `json:"cycle"`
+	TotalCycles          int    `json:"total_cycles"`
+	Phase                string `json:"phase"`
+	PhaseStartedAt       int64  `json:"phase_started_at"`
+	PhaseDurationSeconds int    `json:"phase_duration_seconds"`
+}
 
 const pidFilePath = "/tmp/pomodoro.pid"
 
@@ -39,6 +52,29 @@ Examples:
 			os.Exit(1)
 		}
 
+		if quiet && os.Getenv("_POMODORO_DAEMON") != "1" {
+			daemon := exec.Command(os.Args[0], os.Args[1:]...)
+			daemon.Env = append(os.Environ(), "_POMODORO_DAEMON=1")
+			daemon.Stdin = nil
+			daemon.Stdout = nil
+			daemon.Stderr = nil
+			if err := daemon.Start(); err != nil {
+				fmt.Fprintf(os.Stderr, "Error starting background session: %v\n", err)
+				os.Exit(1)
+			}
+			fmt.Printf("Pomodoro session started in background (PID: %d)\n", daemon.Process.Pid)
+			os.Exit(0)
+		}
+
+		if quiet {
+			devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+			if err == nil {
+				os.Stdout = devNull
+				os.Stderr = devNull
+			}
+			signal.Ignore(syscall.SIGHUP)
+		}
+
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 
@@ -53,6 +89,7 @@ Examples:
 			fmt.Fprintf(os.Stderr, "Warning: could not write PID file: %v\n", err)
 		}
 		defer removePIDFile()
+		defer removeStateFile()
 
 		focus := time.Duration(focusMinutes) * time.Minute
 		short := time.Duration(shortMinutes) * time.Minute
@@ -63,6 +100,14 @@ Examples:
 				break
 			}
 
+			writeStateFile(sessionState{
+				PID:                  os.Getpid(),
+				Cycle:                i + 1,
+				TotalCycles:          cycles,
+				Phase:                "Focus",
+				PhaseStartedAt:       time.Now().Unix(),
+				PhaseDurationSeconds: int(focus.Seconds()),
+			})
 			notify("Pomodoro", fmt.Sprintf("Cycle %d/%d: Time to focus!", i+1, cycles))
 			runTimer(ctx, fmt.Sprintf("Focus %d/%d", i+1, cycles), focus, quiet)
 			if ctx.Err() != nil {
@@ -79,6 +124,14 @@ Examples:
 				breakDuration = short
 			}
 
+			writeStateFile(sessionState{
+				PID:                  os.Getpid(),
+				Cycle:                i + 1,
+				TotalCycles:          cycles,
+				Phase:                breakLabel,
+				PhaseStartedAt:       time.Now().Unix(),
+				PhaseDurationSeconds: int(breakDuration.Seconds()),
+			})
 			notify("Pomodoro", fmt.Sprintf("Cycle %d/%d: %s", i+1, cycles, breakLabel))
 			runTimer(ctx, breakLabel, breakDuration, quiet)
 		}
@@ -155,6 +208,17 @@ func progressBar(pct float64, width int) string {
 func formatDuration(d time.Duration) string {
 	d = d.Round(time.Second)
 	return fmt.Sprintf("%02d:%02d", int(d.Minutes()), int(d.Seconds())%60)
+}
+
+func writeStateFile(s sessionState) {
+	data, err := json.Marshal(s)
+	if err == nil {
+		_ = os.WriteFile(stateFilePath, data, 0644)
+	}
+}
+
+func removeStateFile() {
+	_ = os.Remove(stateFilePath)
 }
 
 func notify(title, message string) {
