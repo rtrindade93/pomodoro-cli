@@ -19,7 +19,7 @@ cd pomodoro-cli
 go build -o pomodoro .
 ```
 
-Requires Go 1.22+.
+Requires Go 1.22+. The project includes a [`mise.toml`](mise.toml) for automatic Go version management — run `mise install` to pick the right version if you use [mise](https://mise.jdx.dev).
 
 ## Usage
 
