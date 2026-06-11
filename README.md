@@ -26,7 +26,7 @@ Requires Go 1.22+. The project includes a [`mise.toml`](mise.toml) for automatic
 ### Start a session
 
 ```bash
-pomodoro start                    # 4 cycles (25min focus / 5min short / 15min long)
+pomodoro start                   # 4 cycles (25min focus / 5min short / 15min long)
 pomodoro start -f 30 -s 5 -l 15  # custom durations
 pomodoro start -c 3              # 3 cycles only
 ```
